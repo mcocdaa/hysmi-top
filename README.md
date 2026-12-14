@@ -17,7 +17,7 @@
 
 ## ✨ Highlights
 
-- **Zero External Dependencies** — Built solely on Python standard library (`curses`) and direct Linux kernel `sysfs` (`/sys/class/drm/cardN/device/`) telemetry reads with zero subprocess polling overhead.
+- **Zero External Dependencies** — Built solely on Python standard library (`curses`) and direct Linux kernel `sysfs` (`/sys/class/drm/cardN/device/`) telemetry reads with zero subprocess polling overhead during live monitoring (`--once` snapshots optionally query `hy-smi --showpids` with KFD sysfs fallback).
 - **Smooth Braille Dual-Curve Overlay** — Plots real-time `─HCU%` (green) and `─VRAM%` (magenta) scrolling curves on the same chart, automatically merging overlapping points into a single bold-blue `mix` dot.
 - **Adaptive Multi-Column Pod Layout** — Dynamically scales chart height and column count (`1..N` pods per row with proportional spacing) to fit any terminal size on the fly.
 - **Hardware-Free `--demo` Mode** — Preview realistic 8-card Hygon DCU workload patterns (`sine`, `cosine`, `square`, `sawtooth`, `burst`, and overlap modes) anywhere without physical DCU hardware.
@@ -59,12 +59,16 @@ hysmi-top --once --json        # Single-frame JSON telemetry + active processes
 
 | Key / Flag | Description |
 | :--- | :--- |
-| `q` | Quit the interactive TUI |
-| `+` / `=` | Faster refresh rate (`-100ms`, down to `100ms`) |
-| `-` / `_` | Slower refresh rate (`+100ms`, up to `10000ms`) |
+| `q` / `Esc` | Quit the interactive TUI |
+| `+` / `=` | Faster refresh rate (`-200ms`, down to `100ms`) |
+| `-` / `_` | Slower refresh rate (`+200ms`, up to `10000ms`) |
 | `-d, --devices` | Comma/range list of HCU IDs, e.g. `0,2-4` (default: all) |
 | `-r, --refresh` | Refresh interval in milliseconds (default: `1000`) |
 | `-c, --chart-height` | Cap on curve chart height in rows (default: auto-fill) |
+| `--demo` | Run with simulated 8-card workload curves (no DCU hardware needed) |
+| `--once` | Print a one-shot text snapshot and exit (no TUI) |
+| `--json` | With `--once`, emit structured JSON telemetry and processes |
+| `--version` | Show version and exit |
 
 ## 📄 License
 

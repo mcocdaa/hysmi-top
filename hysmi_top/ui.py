@@ -11,7 +11,7 @@ import locale
 import time
 from collections import deque
 
-from .collect import HcuStats, collect_all
+from .collect import DemoCollector, HcuStats, collect_all
 
 DEFAULT_CHART_H = 4
 DEFAULT_REFRESH_MS = 1000
@@ -22,7 +22,7 @@ _DOT_BITS = ((1, 8), (2, 16), (4, 32), (64, 128))
 
 MIX_OWNER = -1  # owner marker: cell contains dots of two or more curves
 
-_CURVE_COLORS = ("util", "vram", "proc", "title", "header", "status")
+_CURVE_COLORS = ("util", "vram", "title", "header", "status")
 
 
 def _supports_utf8() -> bool:
@@ -138,9 +138,6 @@ def render_overlay(
     return rows
 
 
-render_multi_braille = render_overlay
-
-
 def _pod_layout(maxx: int, per_row: int) -> tuple[int, int]:
     """Distribute the row into pods separated by gaps.
 
@@ -175,7 +172,6 @@ def _init_colors() -> dict[str, int]:
         "util": 3,
         "vram": 4,
         "status": 5,
-        "proc": 6,
         "dim": 7,
         "err": 8,
         "mix": 9,
@@ -185,8 +181,7 @@ def _init_colors() -> dict[str, int]:
     curses.init_pair(pairs["util"], curses.COLOR_GREEN, -1)
     curses.init_pair(pairs["vram"], curses.COLOR_MAGENTA, -1)
     curses.init_pair(pairs["status"], curses.COLOR_YELLOW, -1)
-    curses.init_pair(pairs["proc"], curses.COLOR_CYAN, -1)
-    curses.init_pair(pairs["dim"], curses.COLOR_BLACK, -1)
+    curses.init_pair(pairs["dim"], -1, -1)
     curses.init_pair(pairs["err"], curses.COLOR_RED, -1)
     curses.init_pair(pairs["mix"], curses.COLOR_BLUE, -1)
     return pairs
@@ -204,7 +199,7 @@ class HySmiTop:
         self.refresh_ms = max(100, min(10000, refresh_ms))
         self.chart_h = max(1, chart_h) if chart_h is not None else None
         self.demo = demo
-        self._tick = 0
+        self._demo_collector: DemoCollector | None = DemoCollector(device_ids) if demo else None
         self.util: dict[int, deque[float]] = {d: deque(maxlen=512) for d in device_ids}
         self.vram: dict[int, deque[float]] = {d: deque(maxlen=512) for d in device_ids}
         self.last_stats: dict[int, HcuStats] = {}
@@ -215,56 +210,9 @@ class HySmiTop:
         for _ in range(35):
             self.poll()
 
-    def _poll_demo(self) -> list[HcuStats]:
-        import math
-        import random
-
-        stats = []
-        self._tick += 1
-        t = self._tick
-        for d in self.device_ids:
-            if d == 0:
-                u = max(0.0, min(100.0, 50.0 + 40.0 * math.sin(t * 0.15)))
-                v = max(0.0, min(100.0, 50.0 + 35.0 * math.cos(t * 0.15)))
-            elif d == 1:
-                phase = (t * 5) % 200
-                u = float(phase if phase <= 100 else 200 - phase)
-                v = 100.0 - u
-            elif d == 2:
-                u = 95.0 if (t % 8 in (0, 1)) else 0.0
-                v = 45.0
-            elif d == 3:
-                steps = [15.0, 45.0, 75.0, 90.0]
-                u = steps[(t // 8) % len(steps)]
-                v = 60.0
-            elif d == 4:
-                w = max(0.0, min(100.0, 50.0 + 35.0 * math.sin(t * 0.15)))
-                u, v = w, w
-            elif d == 5:
-                prev_u = self.util[d][-1] if self.util[d] else 60.0
-                u = max(10.0, min(95.0, prev_u + random.uniform(-8.0, 8.0)))
-                v = 50.0 + random.uniform(-4.0, 4.0)
-            elif d == 6:
-                u = 0.0
-                v = 25.0
-            else:
-                u = 0.0
-                v = 0.0
-            stats.append(
-                HcuStats(
-                    hcu_id=d,
-                    util_percent=round(u, 1),
-                    vram_used=int(round(v, 1) * 64 * 1024**3 / 100),
-                    vram_total=64 * 1024**3,
-                    temp_milli=45000 + int(u * 150),
-                    power_uw=120_000_000 + int(u * 1_000_000),
-                )
-            )
-        return stats
-
     def poll(self) -> None:
-        if self.demo:
-            stats = self._poll_demo()
+        if self._demo_collector is not None:
+            stats = self._demo_collector.collect()
         else:
             stats = collect_all(self.device_ids)
         for s in stats:
@@ -277,9 +225,9 @@ class HySmiTop:
         utf8 = _supports_utf8()
         colors = _init_colors()
         scr.nodelay(True)
-        last_update = 0.0
+        last_update: float | None = None
         while True:
-            now = time.time()
+            now = time.monotonic()
             try:
                 key = scr.getch()
             except curses.error:
@@ -303,7 +251,7 @@ class HySmiTop:
                 self.refresh_ms = min(10000, self.refresh_ms + 200)
                 self._draw(scr, utf8, colors)
                 scr.refresh()
-            if now - last_update >= self.refresh_ms / 1000.0:
+            if last_update is None or now - last_update >= self.refresh_ms / 1000.0:
                 self.poll()
                 self._draw(scr, utf8, colors)
                 scr.refresh()
@@ -343,13 +291,20 @@ class HySmiTop:
         self._last_size = (maxy, maxx)
 
         if maxy < 6 or maxx < 12:
-            scr.addstr(0, 0, "terminal too small")
+            msg = "terminal too small"[: max(0, maxx - 1)]
+            if msg:
+                try:
+                    scr.addstr(0, 0, msg)
+                except curses.error:
+                    pass
             return
 
         def attr(name: str) -> int:
             base_attr = curses.color_pair(colors[name]) if name in colors else 0
             if name == "mix":
                 return base_attr | curses.A_BOLD
+            if name == "dim":
+                return base_attr | curses.A_DIM
             return base_attr
 
         def put(y: int, x: int, text: str, name: str = "dim", limit: int | None = None) -> None:

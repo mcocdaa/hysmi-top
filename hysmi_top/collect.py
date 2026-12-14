@@ -7,7 +7,9 @@ Process information is best-effort parsed from ``hy-smi --showpids``.
 
 from __future__ import annotations
 
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -75,10 +77,16 @@ class HcuStats:
 
 @dataclass
 class HcuProcess:
+    """One process using HCU memory (``memory`` is stored in bytes)."""
+
     pid: int
     device: int = -1
     name: str = "?"
     memory: int = 0
+
+    @property
+    def memory_mib(self) -> float:
+        return self.memory / (1024**2)
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         return f"pid={self.pid} dev={self.device} name={self.name}"
@@ -239,3 +247,68 @@ def read_processes() -> list[HcuProcess]:
     if cur is not None:
         procs.append(cur)
     return procs
+
+
+class DemoCollector:
+    """Synthetic 8-card workload generator for hardware-free ``--demo`` mode."""
+
+    def __init__(self, device_ids: list[int], seed: int | None = None) -> None:
+        self.device_ids = list(device_ids)
+        self._tick = 0
+        self._prev_util: dict[int, float] = {}
+        self._rng = random.Random(seed)
+
+    def collect(self) -> list[HcuStats]:
+        stats: list[HcuStats] = []
+        self._tick += 1
+        t = self._tick
+        for d in self.device_ids:
+            if d == 0:
+                u = max(0.0, min(100.0, 50.0 + 40.0 * math.sin(t * 0.15)))
+                v = max(0.0, min(100.0, 50.0 + 35.0 * math.cos(t * 0.15)))
+            elif d == 1:
+                phase = (t * 5) % 200
+                u = float(phase if phase <= 100 else 200 - phase)
+                v = 100.0 - u
+            elif d == 2:
+                u = 95.0 if (t % 8 in (0, 1)) else 0.0
+                v = 45.0
+            elif d == 3:
+                steps = [15.0, 45.0, 75.0, 90.0]
+                u = steps[(t // 8) % len(steps)]
+                v = 60.0
+            elif d == 4:
+                w = max(0.0, min(100.0, 50.0 + 35.0 * math.sin(t * 0.15)))
+                u, v = w, w
+            elif d == 5:
+                prev_u = self._prev_util.get(d, 60.0)
+                u = max(10.0, min(95.0, prev_u + self._rng.uniform(-8.0, 8.0)))
+                v = 50.0 + self._rng.uniform(-4.0, 4.0)
+            elif d == 6:
+                u = 0.0
+                v = 25.0
+            else:
+                u = 0.0
+                v = 0.0
+            u_rounded = round(u, 1)
+            self._prev_util[d] = u_rounded
+            stats.append(
+                HcuStats(
+                    hcu_id=d,
+                    util_percent=u_rounded,
+                    vram_used=int(round(v, 1) * 64 * 1024**3 / 100),
+                    vram_total=64 * 1024**3,
+                    temp_milli=45000 + int(u * 150),
+                    power_uw=120_000_000 + int(u * 1_000_000),
+                )
+            )
+        return stats
+
+
+def collect_demo_snapshot(device_ids: list[int], warmup_ticks: int = 35) -> list[HcuStats]:
+    """Return a warmed-up demo snapshot without touching curses or UI state."""
+    collector = DemoCollector(device_ids)
+    stats: list[HcuStats] = []
+    for _ in range(max(1, warmup_ticks)):
+        stats = collector.collect()
+    return stats

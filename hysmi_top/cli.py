@@ -3,34 +3,40 @@
 from __future__ import annotations
 
 import argparse
-import curses
 import json
 import locale
 import sys
 
 from . import __version__
-from .collect import collect_all, discover_devices, read_processes
-from .ui import DEFAULT_REFRESH_MS, HySmiTop
+from .collect import collect_all, collect_demo_snapshot, discover_devices, read_processes
 
+DEFAULT_REFRESH_MS = 1000
 MAX_DEVICES = 256
 
 
 def _parse_devices(text: str) -> list[int]:
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("device specification must not be empty")
     seen: set[int] = set()
     result: list[int] = []
-    for part in text.split(","):
-        part = part.strip()
-        if not part or part.startswith("-"):
-            continue
+    for raw in stripped.split(","):
+        part = raw.strip()
+        if not part:
+            raise ValueError(f"empty device entry in {text!r}")
+        if part.startswith("-"):
+            raise ValueError(f"invalid device id {part!r}: must be a non-negative integer")
         if "-" in part:
             a_str, b_str = part.split("-", 1)
             try:
                 a = int(a_str.strip())
                 b = int(b_str.strip())
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise ValueError(f"invalid device range {part!r}") from exc
             if a < 0 or b < 0 or a > b:
-                continue
+                raise ValueError(
+                    f"invalid device range {part!r}: expected start-end with 0 <= start <= end"
+                )
             b = min(b, a + MAX_DEVICES - 1)
             for d in range(a, b + 1):
                 if d not in seen and len(result) < MAX_DEVICES:
@@ -39,9 +45,13 @@ def _parse_devices(text: str) -> list[int]:
         else:
             try:
                 d = int(part)
-            except ValueError:
-                continue
-            if d >= 0 and d not in seen and len(result) < MAX_DEVICES:
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid device id {part!r}: must be a non-negative integer"
+                ) from exc
+            if d < 0:
+                raise ValueError(f"invalid device id {part!r}: must be a non-negative integer")
+            if d not in seen and len(result) < MAX_DEVICES:
                 seen.add(d)
                 result.append(d)
     return result
@@ -49,8 +59,7 @@ def _parse_devices(text: str) -> list[int]:
 
 def _snapshot(device_ids: list[int], as_json: bool, demo: bool = False) -> int:
     if demo:
-        top = HySmiTop(device_ids, 1000, demo=True)
-        stats = [top.last_stats[d] for d in device_ids]
+        stats = collect_demo_snapshot(device_ids)
         procs = []
     else:
         stats = collect_all(device_ids)
@@ -78,7 +87,7 @@ def _snapshot(device_ids: list[int], as_json: bool, demo: bool = False) -> int:
                     "pid": p.pid,
                     "name": p.name,
                     "device": p.device,
-                    "memory_mib": p.memory,
+                    "memory_mib": round(p.memory_mib, 2),
                 }
                 for p in procs
             ],
@@ -97,7 +106,7 @@ def _snapshot(device_ids: list[int], as_json: bool, demo: bool = False) -> int:
             f"sclk={s.sclk_mhz:.0f}M mclk={s.mclk_mhz:.0f}M{flag}"
         )
     for p in procs:
-        print(f"  proc {p.pid}: {p.name} (HCU {p.device}, {p.memory:.0f} MiB)")
+        print(f"  proc {p.pid}: {p.name} (HCU {p.device}, {p.memory_mib:.0f} MiB)")
     return 0
 
 
@@ -138,7 +147,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="with --once, emit JSON")
     args = parser.parse_args(argv)
 
-    device_ids = _parse_devices(args.devices) if args.devices else None
+    if args.devices is not None:
+        try:
+            device_ids = _parse_devices(args.devices)
+        except ValueError as exc:
+            print(f"hysmi-top: error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        device_ids = None
     if args.demo and device_ids is None:
         device_ids = list(range(8))
     elif device_ids is None:
@@ -150,6 +166,10 @@ def main(argv: list[str] | None = None) -> int:
     if not sys.stdout.isatty():
         print("hysmi-top needs a TTY; use --once for a text snapshot", file=sys.stderr)
         return 1
+
+    import curses
+
+    from .ui import HySmiTop
 
     locale.setlocale(locale.LC_ALL, "")
     app = HySmiTop(device_ids, args.refresh, args.chart_height, demo=args.demo)

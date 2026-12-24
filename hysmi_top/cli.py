@@ -147,6 +147,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="with --once, emit JSON")
     args = parser.parse_args(argv)
 
+    if args.json and not args.once:
+        print("hysmi-top: error: --json requires --once", file=sys.stderr)
+        return 2
+
     if args.devices is not None:
         try:
             device_ids = _parse_devices(args.devices)

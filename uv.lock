@@ -29,7 +29,6 @@ wheels = [
 
 [[package]]
 name = "hysmi-top"
-version = "0.2.4"
 source = { editable = "." }
 
 [package.dev-dependencies]

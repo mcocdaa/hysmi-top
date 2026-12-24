@@ -3,6 +3,8 @@ from __future__ import annotations
 import curses
 import io
 import json
+import os
+import re
 import sys
 import tempfile
 import unittest
@@ -45,6 +47,27 @@ class CliAndCollectRemediationTest(unittest.TestCase):
             rc2 = cli.main(["-d", "5-2", "--once"])
         self.assertEqual(rc2, 2)
         self.assertIn("invalid device range", err_buf2.getvalue().lower())
+
+    def test_json_without_once_exits_2_with_stderr(self) -> None:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            rc = cli.main(["--json"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(out_buf.getvalue(), "")
+        self.assertIn("--json requires --once", err_buf.getvalue())
+
+    def test_hysmi_bin_resolved_lazily_per_call(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"HYSMI_BIN": "/custom/hy-smi-v2"}, clear=False),
+            mock.patch.object(
+                collect.subprocess,
+                "run",
+                return_value=mock.Mock(stdout="No KFD PIDs currently running!"),
+            ) as run_mock,
+        ):
+            self.assertEqual(collect.read_processes(), [])
+        self.assertEqual(run_mock.call_args.args[0], ["/custom/hy-smi-v2", "--showpids"])
 
     def test_multi_gpu_hcu_index_regex_and_read_processes(self) -> None:
         out = (
@@ -258,6 +281,7 @@ class UiRemediationTest(unittest.TestCase):
     def test_init_colors_dim_uses_default_fg_not_black(self) -> None:
         recorded: list[tuple[int, int, int]] = []
         with (
+            mock.patch.dict(os.environ, {"NO_COLOR": ""}, clear=False),
             mock.patch.object(curses, "has_colors", return_value=True),
             mock.patch.object(curses, "start_color"),
             mock.patch.object(curses, "use_default_colors"),
@@ -270,6 +294,29 @@ class UiRemediationTest(unittest.TestCase):
             pairs = _init_colors()
         dim_entry = [entry for entry in recorded if entry[0] == pairs["dim"]]
         self.assertEqual(dim_entry, [(pairs["dim"], -1, -1)])
+
+    def test_init_colors_respects_no_color(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False),
+            mock.patch.object(curses, "has_colors", return_value=True),
+            mock.patch.object(curses, "start_color") as start_mock,
+        ):
+            self.assertEqual(_init_colors(), {})
+        start_mock.assert_not_called()
+
+    def test_repo_metadata_and_agent_hygiene(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r'^version\s*=\s*"[^"]+"', pyproject, re.M))
+        self.assertRegex(pyproject, re.compile(r'^dynamic\s*=\s*\[\s*"version"\s*\]', re.M))
+        self.assertRegex(pyproject, re.compile(r"^dependencies\s*=\s*\[\s*\]", re.M))
+        agents = root / "AGENTS.md"
+        self.assertTrue(agents.exists())
+        self.assertLessEqual(len(agents.read_bytes()), 2048)
+        claude = root / "CLAUDE.md"
+        if os.name == "posix":
+            self.assertTrue(claude.is_symlink())
+            self.assertEqual(os.readlink(claude), "AGENTS.md")
 
     def test_run_uses_monotonic_clock(self) -> None:
         top = HySmiTop([0], refresh_ms=1000, demo=True)

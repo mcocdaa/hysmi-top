@@ -21,8 +21,6 @@ KFD_PROC_DIR = Path("/sys/class/kfd/kfd/proc")
 HYCU_DRIVER = "hycu"
 _DRIVER_NAMES = {"hycu", "hydcu", "amdgpu"}
 
-HY_SMI_BIN = os.environ.get("HYSMI_BIN") or shutil.which("hy-smi") or "/opt/hyhal/bin/hy-smi"
-
 _PID_RE = re.compile(r"^PID:\s+(\d+)\s*$")
 _HCU_INDEX_RE = re.compile(r"HCU Index:\s*\[\s*(?:[^\]\d]*(\d+)[^\]]*)?\]")
 _VRAM_MIB_RE = re.compile(r"VRAM USED\(MiB\):\s*(\d+)")
@@ -194,6 +192,10 @@ def _read_kfd_processes() -> list[HcuProcess]:
     return procs
 
 
+def _resolve_hysmi_bin() -> str:
+    return os.environ.get("HYSMI_BIN") or shutil.which("hy-smi") or "/opt/hyhal/bin/hy-smi"
+
+
 def read_processes() -> list[HcuProcess]:
     """Best-effort parse of ``hy-smi --showpids``.
 
@@ -202,7 +204,7 @@ def read_processes() -> list[HcuProcess]:
     """
     try:
         out = subprocess.run(
-            [HY_SMI_BIN, "--showpids"],
+            [_resolve_hysmi_bin(), "--showpids"],
             capture_output=True,
             text=True,
             timeout=5,

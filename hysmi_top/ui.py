@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import curses
 import locale
+import os
 import time
 from collections import deque
 
@@ -118,18 +119,17 @@ def render_overlay(
             if not owners:
                 cells.append((" ", None))
             elif exact_overlap:
-                # 完全重合或交叉：合并所有重合曲线在该单元格内的点阵位，保持高亮蓝色实线连续不断裂
+                # Exact overlap or crossing: merge dot masks so the bold-blue mix line stays continuous.
                 bits = 0
                 for o in owners:
                     bits |= owner_bits[o]
                 cells.append((chr(_BRAILLE + bits) if utf8 else "*", MIX_OWNER))
             elif len(owners) == 1:
-                # 只有单一曲线
+                # Single curve owns this cell.
                 cells.append((chr(_BRAILLE + mask) if utf8 else "*", owners.pop()))
             else:
-                # 邻近但不完全重合（如 100% vs 90%，或紧凑高度下不同数值共存一个字符单元）：
-                # 绝不变蓝色，更不能将显存统一染成绿色或将算力染成红色！
-                # 按列交替渲染各曲线点阵，确保每条曲线都保留自身准确颜色（算力=绿，显存=红/品红）
+                # Adjacent non-overlapping curves sharing a character cell: never merge into blue mix;
+                # alternate active curve per column so each curve keeps its true color.
                 sorted_owners = sorted(owners)
                 active_ci = sorted_owners[c % len(sorted_owners)]
                 active_mask = owner_bits[active_ci]
@@ -162,7 +162,7 @@ def _fmt_mem(bytes_: int) -> str:
 
 
 def _init_colors() -> dict[str, int]:
-    if not curses.has_colors():
+    if os.environ.get("NO_COLOR") or not curses.has_colors():
         return {}
     curses.start_color()
     curses.use_default_colors()
